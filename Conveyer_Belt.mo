@@ -19,7 +19,7 @@ package Conveyor_Belt
     input Real Current(unit= "A")=0;
     input Real Voltage(unit= "V")=0;
     //output Real Mechanical_Power(unit= "W")=0;
-    output Real Electrical_Power(unit= "W")=0;
+    output Real Electrical_Power(unit= "W");
     //parameter Real Angular_velocity(unit= "Rad/s")=0;
     //parameter Real Acceleration_Torque(unit= "Rad/s^2")=0;
     //parameter Real Linear_Force(unit= "N")=0;

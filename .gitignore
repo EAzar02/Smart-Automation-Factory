@@ -37,3 +37,5 @@ htmlcov/
 *.dll
 *.dylib
 *.exe
+*.fmu
+*.csv
