@@ -6,7 +6,7 @@ from asyncua import ua
 
 
 import config
-from Conveyor.motor import RotationalDirectDriveMotor
+from Conveyor.Conveyor_Belt import Conveyor_Belt
 from Conveyor.results import LivePlot, save_csv
 
 
@@ -45,7 +45,7 @@ def start_simulation(nodes):
 # ---------- Main program ----------
 
 def main():
-    motor = RotationalDirectDriveMotor()
+    Conveyor_Belt_Unit = Conveyor_Belt()
 
     wait_for_server(config.HOST, config.PORT)
     time.sleep(1)                         # give the server a moment to start
@@ -58,7 +58,7 @@ def main():
         collect_nodes(client.nodes.objects, nodes)
         print("Found variables:", sorted(nodes))
 
-        motor.connect(nodes)
+        Conveyor_Belt_Unit.connect(nodes)
         time_node = nodes.get("time")
 
         plot = LivePlot()
@@ -71,15 +71,16 @@ def main():
                     t = time_node.read_value()
                 else:
                     t = time.perf_counter() - start
-                inputs, outputs = motor.step(t)
-            except Exception:
-                print("Connection closed – simulation finished.")
+                inputs, outputs = Conveyor_Belt_Unit.step(t)
+            except Exception as exc:
+                print(f"Fehler bei Simulationszeit {t}:")
+                print(f"{type(exc).__name__}: {exc}")
                 break
 
-            print(f"t={t:6.2f} s  I={inputs['Current']:5.2f} A  "
-                  f"U={inputs['Voltage']:5.1f} V  "
-                  f"P={outputs['Electrical_Power']:7.2f} W")
-            plot.update(motor.history)
+            print(f"U={inputs['Grid_Supply_In']:5.1f} V  "
+                  f"P={outputs['Electrical_Power_Out']:7.2f} W"
+                  f"P={outputs['Mechanical_Power_Out']:7.2f} W")
+            plot.update(Conveyor_Belt_Unit.history)
             time.sleep(config.DT)
 
     finally:
@@ -87,7 +88,7 @@ def main():
             client.disconnect()
         except Exception:
             pass
-        save_csv(config.CSV_FILE, motor.history)
+        save_csv(config.CSV_FILE, Conveyor_Belt_Unit.history)
         print("CSV saved to:", config.CSV_FILE)
 
     plot.keep_open()

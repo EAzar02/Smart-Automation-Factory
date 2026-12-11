@@ -1,12 +1,13 @@
 import math
 from asyncua import ua
+from distro import name
 
 
-class RotationalDirectDriveMotor:
+class Conveyor_Belt:
     """Python counterpart of Conveyor_Belt.Motors.Rotational_Direct_Drive_Motor."""
 
-    INPUTS = ("Current", "Voltage")
-    OUTPUTS = ("Electrical_Power", "Mechanical_Power", "Motor_speed")
+    INPUTS = ("Grid_Supply_In",)
+    OUTPUTS = ("Electrical_Power_Out","Mechanical_Power_Out",)
 
     def __init__(self, prefix=""):
         # prefix: needed if the motor later becomes part of a larger model
@@ -22,18 +23,27 @@ class RotationalDirectDriveMotor:
             if full_name not in all_nodes:
                 raise KeyError(f"'{full_name}' not found on the server.")
             self._nodes[name] = all_nodes[full_name]
+            if name == "Grid_Supply_In":
+                print("Grid_Supply_In AccessLevel:",
+                    self._nodes[name].get_access_level())
+
+                print("Grid_Supply_In UserAccessLevel:",
+                    self._nodes[name].get_user_access_level())
 
     def setpoints(self, t):
         """Insert your real live values here (sensor, GUI, network ...)."""
         return {
-            "Current": 2.0 + 0.5 * math.sin(t),   # A
-            "Voltage": 24.0,                       # V
+            "Grid_Supply_In": 400,                       # V
         }
 
     def write_inputs(self, values):
         for name, value in values.items():
-            self._nodes[name].write_value(
-                ua.DataValue(ua.Variant(float(value), ua.VariantType.Double)))
+            variant = ua.Variant(
+                float(value),
+                ua.VariantType.Double
+            )
+
+            self._nodes[name].write_value(variant)
 
     def read_outputs(self):
         return {name: self._nodes[name].read_value() for name in self.OUTPUTS}
