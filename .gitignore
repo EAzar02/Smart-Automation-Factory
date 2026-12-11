@@ -1,0 +1,39 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.Python
+venv/
+env/
+.venv/
+.env/
+.env.*
+!.env.example
+build/
+dist/
+site/
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# OpenModelica simulation output
+*_res.mat
+*_init.xml
+*_info.json
+*_log.txt
+*_prof.json
+*_functions.c
+*_functions.h
+*_records.c
+*_records.h
+
+# Compiled binaries and object files
+*.o
+*.obj
+*.so
+*.dll
+*.dylib
+*.exe
