@@ -6,7 +6,7 @@ class RotationalDirectDriveMotor:
     """Python counterpart of Conveyor_Belt.Motors.Rotational_Direct_Drive_Motor."""
 
     INPUTS = ("Current", "Voltage")
-    OUTPUTS = ("Electrical_Power",)
+    OUTPUTS = ("Electrical_Power", "Mechanical_Power", "Motor_speed")
 
     def __init__(self, prefix=""):
         # prefix: needed if the motor later becomes part of a larger model
