@@ -39,3 +39,4 @@ htmlcov/
 *.exe
 *.fmu
 *.csv
+.env
