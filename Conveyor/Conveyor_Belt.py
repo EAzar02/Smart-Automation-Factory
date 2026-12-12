@@ -4,49 +4,48 @@ from distro import name
 
 
 class Conveyor_Belt:
-    """Python counterpart of Conveyor_Belt.Motors.Rotational_Direct_Drive_Motor."""
+    """Python counterpart of Conveyor_Belt (OpenModelica model)."""
 
-    INPUTS = ("Grid_Supply_In",)
-    OUTPUTS = ("Electrical_Power_Out","Mechanical_Power_Out",)
+    INPUTS = ("Grid_Supply_In", "Belt_Speed_In")
+    OUTPUTS = ("Electrical_Power_Motor", "Mechanical_Power_Motor", "Speed_max_Motor","Current_Speed_Motor")
 
     def __init__(self, prefix=""):
-        # prefix: needed if the motor later becomes part of a larger model
-        # (e.g. "motor1."). The exact name is shown in "Found variables".
         self.prefix = prefix
         self._nodes = {}
+        self.belt_speed_setpoint = 0.5     # m/s, wird vom Slider gesetzt
         self.history = {"time": [], **{n: [] for n in self.INPUTS + self.OUTPUTS}}
 
     def connect(self, all_nodes):
-        """Maps the OPC UA nodes of the server to the motor variables."""
+        """Maps the OPC UA nodes of the server to the model variables."""
         for name in self.INPUTS + self.OUTPUTS:
             full_name = self.prefix + name
             if full_name not in all_nodes:
                 raise KeyError(f"'{full_name}' not found on the server.")
             self._nodes[name] = all_nodes[full_name]
-            if name == "Grid_Supply_In":
-                print("Grid_Supply_In AccessLevel:",
-                    self._nodes[name].get_access_level())
 
-                print("Grid_Supply_In UserAccessLevel:",
-                    self._nodes[name].get_user_access_level())
+    # ---------- GUI-Schnittstelle ----------
+    def set_belt_speed(self, v):
+        self.belt_speed_setpoint = float(v)
 
+    def read_speed_max(self):
+        return float(self._nodes["Speed_max_Motor"].read_value())
+
+    # ---------- Zyklus ----------
     def setpoints(self, t):
-        """Insert your real live values here (sensor, GUI, network ...)."""
+        v_max = self.read_speed_max()
+        v = min(max(self.belt_speed_setpoint, 0.0), v_max)   # Begrenzung
         return {
-            "Grid_Supply_In": 400,                       # V
+            "Grid_Supply_In": 400.0,   # V
+            "Belt_Speed_In": v,        # m/s
         }
 
     def write_inputs(self, values):
         for name, value in values.items():
-            variant = ua.Variant(
-                float(value),
-                ua.VariantType.Double
-            )
-
-            self._nodes[name].write_value(variant)
+            self._nodes[name].write_value(
+                ua.Variant(float(value), ua.VariantType.Double))
 
     def read_outputs(self):
-        return {name: self._nodes[name].read_value() for name in self.OUTPUTS}
+        return {n: self._nodes[n].read_value() for n in self.OUTPUTS}
 
     def step(self, t):
         """One cycle: write setpoints, read results, store history."""

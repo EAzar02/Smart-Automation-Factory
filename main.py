@@ -37,9 +37,9 @@ def collect_nodes(node, found, depth=0):
 
 
 def start_simulation(nodes):
-    if "run" in nodes:
-        nodes["run"].write_value(
-            ua.DataValue(ua.Variant(True, ua.VariantType.Boolean)))
+    node = nodes.get("OpenModelica.run")
+    if node is not None:
+        node.write_value(ua.Variant(True, ua.VariantType.Boolean))
 
 
 # ---------- Main program ----------
@@ -53,6 +53,7 @@ def main():
     client.connect()
     print("Connected to OpenModelica.")
 
+    plot = None
     try:
         nodes = {}
         collect_nodes(client.nodes.objects, nodes)
@@ -62,8 +63,11 @@ def main():
         time_node = nodes.get("time")
 
         plot = LivePlot()
+        plot.add_speed_slider(Conveyor_Belt_Unit.read_speed_max(),
+                              Conveyor_Belt_Unit.set_belt_speed)
         start_simulation(nodes)
         start = time.perf_counter()
+        t = 0.0
 
         while True:
             try:
@@ -77,11 +81,17 @@ def main():
                 print(f"{type(exc).__name__}: {exc}")
                 break
 
-            print(f"U={inputs['Grid_Supply_In']:5.1f} V  "
-                  f"P={outputs['Electrical_Power_Out']:7.2f} W"
-                  f"P={outputs['Mechanical_Power_Out']:7.2f} W")
+            plot.set_speed_limit(outputs["Speed_max_Motor"])
+
+            print(f"t={t:7.2f} s  "
+                  f"U={inputs['Grid_Supply_In']:5.1f} V  "
+                  f"v={inputs['Belt_Speed_In']:5.2f} m/s "
+                  f"(max {outputs['Speed_max_Motor']:5.2f})  "
+                  f"Pel={outputs['Electrical_Power_Motor']:8.2f} W  "
+                  f"Pmech={outputs['Mechanical_Power_Motor']:8.2f} W"
+                  f"v={outputs['Current_Speed_Motor']:5.2f} m/s")
             plot.update(Conveyor_Belt_Unit.history)
-            time.sleep(config.DT)
+            plot.pause(config.DT)
 
     finally:
         try:
@@ -91,7 +101,8 @@ def main():
         save_csv(config.CSV_FILE, Conveyor_Belt_Unit.history)
         print("CSV saved to:", config.CSV_FILE)
 
-    plot.keep_open()
+    if plot is not None:
+        plot.keep_open()
 
 
 if __name__ == "__main__":
