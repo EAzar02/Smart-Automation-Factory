@@ -80,6 +80,32 @@ end Conveyor_Belt;
   end Belt;
 
   class Sensors
+  model Weight_Sensor
+  //Weight sensor for all Produkts
+  
+  //input
+  input Real Weight(unit= "kg");
+  
+  //output
+  output Integer Sensor_Status; //0= Nothing, 1= Product A, 2= Product B, 3= defect
+  
+  //parameter
+  Real Product_Force(unit= "N");
+  
+  //connectors
+  Mechanical_Connectors.ForceOutput forceOutput annotation(
+        Placement(transformation(origin = {0, 2}, extent = {{-10, -10}, {10, 10}}), iconTransformation(origin = {-100, 0}, extent = {{-10, -10}, {10, 10}})));
+  equation
+  
+  Product_Force = Weight * Modelica.Constants.G;
+  Sensor_Status = if Weight == 0 then 0
+                  elseif Weight > 2.5 and Weight < 3.5 then 1
+                  elseif Weight > 4.5 and Weight < 5.5 then 2
+                  else 3;
+  
+  forceOutput.Force = Product_Force;
+  
+  end Weight_Sensor;
   end Sensors;
 
   class Electrical_Components
@@ -170,6 +196,24 @@ connector SpeedInput
           annotation(
             Icon(graphics = {Ellipse(lineColor = {0, 170, 0}, fillColor = {94, 170, 23}, fillPattern = FillPattern.Sphere, lineThickness = 5, extent = {{-95, 95}, {95, -95}})}));
     end SpeedOutput;
+
+    connector ForceInput
+    
+    input Modelica.Units.SI.Force Force;
+    
+  annotation(
+        Diagram(graphics),
+        Icon(graphics = {Ellipse(lineColor = {0, 170, 0}, fillColor = {94, 170, 23}, fillPattern = FillPattern.Sphere, lineThickness = 5, extent = {{-95, 95}, {95, -95}})}));
+    end ForceInput;
+
+    connector ForceOutput
+    
+    output Modelica.Units.SI.Force Force;
+  
+    annotation(
+        Diagram(graphics),
+        Icon(graphics = {Ellipse(lineColor = {0, 170, 0}, fillColor = {94, 170, 23}, fillPattern = FillPattern.Sphere, lineThickness = 5, extent = {{-95, 95}, {95, -95}})}));
+    end ForceOutput;
   end Mechanical_Connectors;
 
   model Conveyor_Belt_Model
