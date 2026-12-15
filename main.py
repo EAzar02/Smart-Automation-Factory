@@ -48,7 +48,7 @@ def main():
     Conveyor_Belt_Unit = Conveyor_Belt()
 
     wait_for_server(config.HOST, config.PORT)
-    time.sleep(1)                         # give the server a moment to start
+    time.sleep(1)
     client = Client(f"opc.tcp://{config.HOST}:{config.PORT}")
     client.connect()
     print("Connected to OpenModelica.")
@@ -63,8 +63,7 @@ def main():
         time_node = nodes.get("time")
 
         plot = LivePlot()
-        plot.add_speed_slider(Conveyor_Belt_Unit.read_speed_max(),
-                              Conveyor_Belt_Unit.set_belt_speed)
+        plot.add_weight_button(Conveyor_Belt_Unit.generate_weight)
         start_simulation(nodes)
         start = time.perf_counter()
         t = 0.0
@@ -81,15 +80,19 @@ def main():
                 print(f"{type(exc).__name__}: {exc}")
                 break
 
-            plot.set_speed_limit(outputs["Speed_max_Motor"])
+            status_value = outputs["Sensor_Status_Out"]
+            status_code = Conveyor_Belt.status_code(status_value)
+            status_text = Conveyor_Belt.status_text(status_value)
 
             print(f"t={t:7.2f} s  "
                   f"U={inputs['Grid_Supply_In']:5.1f} V  "
-                  f"v={inputs['Belt_Speed_In']:5.2f} m/s "
-                  f"(max {outputs['Speed_max_Motor']:5.2f})  "
+                  f"m={inputs['Weight_In']:5.2f}  "
                   f"Pel={outputs['Electrical_Power_Motor']:8.2f} W  "
-                  f"Pmech={outputs['Mechanical_Power_Motor']:8.2f} W"
-                  f"v={outputs['Current_Speed_Motor']:5.2f} m/s")
+                  f"Pmech={outputs['Mechanical_Power_Motor']:8.2f} W  "
+                  f"v={outputs['Current_Speed_Motor']:5.2f} m/s  "
+                  f"Status={status_code} ({status_text})")
+
+            plot.show_status(status_code, status_text)
             plot.update(Conveyor_Belt_Unit.history)
             plot.pause(config.DT)
 

@@ -1,18 +1,28 @@
-import math
+import random
 from asyncua import ua
-from distro import name
 
 
 class Conveyor_Belt:
     """Python counterpart of Conveyor_Belt (OpenModelica model)."""
 
-    INPUTS = ("Grid_Supply_In", "Belt_Speed_In")
-    OUTPUTS = ("Electrical_Power_Motor", "Mechanical_Power_Motor", "Speed_max_Motor","Current_Speed_Motor")
+    INPUTS = ("Grid_Supply_In", "Weight_In")
+    OUTPUTS = ("Electrical_Power_Motor", "Mechanical_Power_Motor",
+               "Current_Speed_Motor", "Sensor_Status_Out")
+
+    WEIGHT_MIN = 0.0
+    WEIGHT_MAX = 6.0
+
+    STATUS_TEXT = {
+        0: "No Product on Belt",
+        1: "Product A on Belt",
+        2: "Product B on Belt",
+        3: "Defect Product on Belt",
+    }
 
     def __init__(self, prefix=""):
         self.prefix = prefix
         self._nodes = {}
-        self.belt_speed_setpoint = 0.5     # m/s, wird vom Slider gesetzt
+        self.weight_setpoint = 0.0         # wird vom Button gesetzt
         self.history = {"time": [], **{n: [] for n in self.INPUTS + self.OUTPUTS}}
 
     def connect(self, all_nodes):
@@ -24,19 +34,27 @@ class Conveyor_Belt:
             self._nodes[name] = all_nodes[full_name]
 
     # ---------- GUI-Schnittstelle ----------
-    def set_belt_speed(self, v):
-        self.belt_speed_setpoint = float(v)
+    def generate_weight(self):
+        """Erzeugt ein Zufallsgewicht (0..6, 2 Nachkommastellen) und merkt es sich."""
+        self.weight_setpoint = round(
+            random.uniform(self.WEIGHT_MIN, self.WEIGHT_MAX), 2)
+        return self.weight_setpoint
 
-    def read_speed_max(self):
-        return float(self._nodes["Speed_max_Motor"].read_value())
+    @classmethod
+    def status_code(cls, value):
+        """Wandelt den gelesenen Wert (int/float/bool) in einen Statuscode um."""
+        return int(round(float(value)))
+
+    @classmethod
+    def status_text(cls, value):
+        code = cls.status_code(value)
+        return cls.STATUS_TEXT.get(code, f"Unbekannter Status ({code})")
 
     # ---------- Zyklus ----------
     def setpoints(self, t):
-        v_max = self.read_speed_max()
-        v = min(max(self.belt_speed_setpoint, 0.0), v_max)   # Begrenzung
         return {
-            "Grid_Supply_In": 400.0,   # V
-            "Belt_Speed_In": v,        # m/s
+            "Grid_Supply_In": 400.0,             # V
+            "Weight_In": self.weight_setpoint,   # Gewicht vom Button
         }
 
     def write_inputs(self, values):

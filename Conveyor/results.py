@@ -1,35 +1,59 @@
 import csv
 import matplotlib.pyplot as plt
-from matplotlib.widgets import Slider
+from matplotlib.widgets import Button
+
 
 class LivePlot:
-    V_MIN = 0.1   # nicht 0, sonst Division durch 0 im Motormodell
+    STATUS_COLORS = {0: "gray", 1: "green", 2: "royalblue", 3: "red"}
+    STATUS_LABELS = {0: "Nichts liegt an", 1: "Product A",
+                     2: "Product B", 3: "Defect Product"}
 
     def __init__(self):
         plt.ion()
-        self.fig, (self.ax1, self.ax2, self.ax3) = plt.subplots(3, 1, sharex=True)
-        self.fig.subplots_adjust(bottom=0.2)
+        self.fig, axes = plt.subplots(5, 1, sharex=True, figsize=(10, 9))
+        self.ax1, self.ax2, self.ax3, self.ax4, self.ax5 = axes
+        self.fig.subplots_adjust(top=0.9, bottom=0.14, hspace=0.35)
+
         self.line_u, = self.ax1.plot([], [], label="Grid voltage [V]")
         self.line_pe, = self.ax2.plot([], [], "r", label="Electrical power of motor [W]")
         self.line_pm, = self.ax2.plot([], [], "g", label="Mechanical power of motor [W]")
         self.line_v, = self.ax3.plot([], [], "b", label="Current speed of motor [m/s]")
-        self.ax1.legend(); self.ax2.legend()
-        self.ax2.set_xlabel("Simulation time [s]")
-        self.ax3.set_xlabel("Simulation time [s]")
-        self.ax1.grid(); self.ax2.grid(); self.ax3.grid()
-        self.slider = None
+        self.line_w, = self.ax4.step([], [], "m", where="post", label="Weight")
+        self.line_s, = self.ax5.step([], [], "k", where="post", label="Sensor status")
 
-    def add_speed_slider(self, v_max, callback, v_init=0.5):
-        ax = self.fig.add_axes([0.15, 0.05, 0.7, 0.04])
-        self.slider = Slider(ax, "Belt speed [m/s]", self.V_MIN, v_max,
-                             valinit=min(v_init, v_max))
-        self.slider.on_changed(callback)
+        self.ax5.set_ylim(-0.5, 3.5)
+        self.ax5.set_yticks(list(self.STATUS_LABELS))
+        self.ax5.set_yticklabels(list(self.STATUS_LABELS.values()), fontsize=8)
+        self.ax5.set_xlabel("Simulation time [s]")
 
-    def set_speed_limit(self, v_max):
-        """Passt die Slider-Obergrenze an Speed_max_Motor an."""
-        if self.slider is not None and abs(self.slider.valmax - v_max) > 1e-9:
-            self.slider.valmax = v_max
-            self.slider.ax.set_xlim(self.slider.valmin, v_max)
+        for ax in axes:
+            ax.legend(loc="upper left")
+            ax.grid()
+
+        # große Statusanzeige oben im Fenster
+        self.status_text = self.fig.text(
+            0.5, 0.95, "Status: –", ha="center", va="center",
+            fontsize=16, fontweight="bold",
+            bbox=dict(boxstyle="round", facecolor="lightgray", edgecolor="gray"))
+        self.button = None
+
+    def add_weight_button(self, callback):
+        """callback() muss das neu erzeugte Gewicht zurückgeben."""
+        ax = self.fig.add_axes([0.35, 0.03, 0.3, 0.06])
+        self.button = Button(ax, "Neues Gewicht erzeugen")   # Referenz behalten!
+
+        def on_click(event):
+            weight = callback()
+            self.button.label.set_text(f"Neues Gewicht (aktuell {weight:.2f})")
+            self.fig.canvas.draw_idle()
+
+        self.button.on_clicked(on_click)
+
+    def show_status(self, code, text):
+        color = self.STATUS_COLORS.get(code, "orange")
+        self.status_text.set_text(f"Status: {text}")
+        self.status_text.get_bbox_patch().set_facecolor(color)
+        self.status_text.set_color("white")
 
     def update(self, history):
         t = history["time"]
@@ -37,12 +61,15 @@ class LivePlot:
         self.line_pe.set_data(t, history["Electrical_Power_Motor"])
         self.line_pm.set_data(t, history["Mechanical_Power_Motor"])
         self.line_v.set_data(t, history["Current_Speed_Motor"])
-        for ax in (self.ax1, self.ax2, self.ax3):
+        self.line_w.set_data(t, history["Weight_In"])
+        self.line_s.set_data(t, history["Sensor_Status_Out"])
+        for ax in (self.ax1, self.ax2, self.ax3, self.ax4):
             ax.relim(); ax.autoscale_view()
+        self.ax5.relim(); self.ax5.autoscale_view(scaley=False)   # y bleibt fix
         plt.pause(0.001)
 
     def pause(self, seconds):
-        plt.pause(seconds)        # hält das Fenster (Slider) bedienbar
+        plt.pause(seconds)        # hält das Fenster (Button) bedienbar
 
     def keep_open(self):
         plt.ioff()
