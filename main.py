@@ -10,9 +10,9 @@ from Conveyor.results import LivePlot, save_csv
 from blender_link import BlenderLink
 
 
-# Send state to Blender at most every 20 ms of simulation time (50 Hz).
+# Send state to Blender at most every 2 ms of simulation time (500 Hz).
 # Button events are always sent immediately.
-BLENDER_SEND_INTERVAL = 0.02
+BLENDER_SEND_INTERVAL = 0.002
 
 
 # ---------- Blender feed ----------
