@@ -72,7 +72,6 @@ package Conveyor_Belt
       torque_linear = torque_motor_nominal * (n_sync - n_motor) / (n_sync - Motor_Speed_Nominal);
       // Drive is enabled only while a product is on the belt.
       // Without a product the drive is off and the belt is braked to standstill.
-      product_present = forceInput.Force > Force_threshold;
       torque_motor = if product_present then
                        max(-overload_factor * torque_motor_nominal,
                            min(overload_factor * torque_motor_nominal, torque_linear))
@@ -333,11 +332,12 @@ connector SpeedInput
   rotational_Direct_Drive_Motor.Mechanical_Power = Mechanical_Power_Motor;
   rotational_Direct_Drive_Motor.Motor_speed = Current_Speed_Motor;
   
-  Product_Present = Weight_In > 0.001;
+  Product_Present = (Weight_In > 0.001) and (rotational_Direct_Drive_Motor.forceInput.Force > rotational_Direct_Drive_Motor.Force_threshold);
+  rotational_Direct_Drive_Motor.product_present = Product_Present;
   Product_On_Belt = Product_Present and Current_Product_Position < conveyor_Belt.Belt_Length;
   
   // the sensor only "sees" the product while it is actually on the belt
-  weight_Sensor.Weight = if Product_On_Belt then Weight_In else 0;
+  weight_Sensor.Weight = if Product_On_Belt and (Current_Product_Position <> 0) then Weight_In else 0;
   // remember the weight every 0.1 s
   when sample(0, 0.001) then
       Weight_Prev = Weight_In;
