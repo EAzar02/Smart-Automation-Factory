@@ -7,6 +7,57 @@ from asyncua import ua
 import config
 from Conveyor.Conveyor_Belt import Conveyor_Belt
 from Conveyor.results import LivePlot, save_csv
+from blender_link import BlenderLink
+
+
+# Send state to Blender at most every 20 ms of simulation time (50 Hz).
+# Button events are always sent immediately.
+BLENDER_SEND_INTERVAL = 0.02
+
+
+# ---------- Blender feed ----------
+
+class BlenderFeed:
+    """Wraps BlenderLink so that visualization problems never affect the simulation."""
+
+    def __init__(self, link, interval):
+        self.link = link
+        self.interval = interval
+        self.last_t = None
+        self._error_reported = False
+
+    def state(self, t, speed, p_el, p_mech, status):
+        # Skip messages that are too close to the previous one.
+        # A negative difference (simulation restarted) always sends.
+        if self.last_t is not None and 0.0 <= t - self.last_t < self.interval:
+            return
+        self.last_t = t
+        self._call(self.link.send_state, t, speed, p_el, p_mech, status)
+
+    def event(self, name):
+        self._call(self.link.send_event, name)
+
+    def close(self):
+        try:
+            self.link.close()
+        except Exception:
+            pass
+
+    def _call(self, func, *args):
+        try:
+            func(*args)
+        except Exception as exc:
+            if not self._error_reported:
+                print(f"Blender link error (simulation keeps running): {exc}")
+                self._error_reported = True
+
+
+def to_status_int(status_code):
+    """Send numeric status codes as int so they match the keys in Blender's STATUS_COLORS."""
+    try:
+        return int(status_code)
+    except (TypeError, ValueError):
+        return status_code
 
 
 # ---------- OPC UA connection ----------
@@ -54,6 +105,10 @@ def main():
     print("Connected to OpenModelica.")
 
     plot = None
+    feed = BlenderFeed(BlenderLink(config.BLENDER_HOST, config.BLENDER_PORT),
+                       BLENDER_SEND_INTERVAL)
+    print(f"Blender link target: {config.BLENDER_HOST}:{config.BLENDER_PORT} "
+          f"(connects when the Blender script is running)")
     try:
         nodes = {}
         collect_nodes(client.nodes.objects, nodes)
@@ -62,8 +117,12 @@ def main():
         Conveyor_Belt_Unit.connect(nodes)
         time_node = nodes.get("time")
 
+        def place_product_and_notify():
+            Conveyor_Belt_Unit.place_product()
+            feed.event("product_placed")
+
         plot = LivePlot()
-        plot.add_weight_button(Conveyor_Belt_Unit.place_product)
+        plot.add_weight_button(place_product_and_notify)
         start_simulation(nodes)
         start = time.perf_counter()
         t = 0.0
@@ -85,6 +144,14 @@ def main():
             status_text = Conveyor_Belt.status_text(status_value)
             total = Conveyor_Belt.total_amount(outputs["Total_Product_Amount"])
 
+            feed.state(
+                t,
+                outputs["Current_Speed_Motor"],
+                outputs["Electrical_Power_Motor"],
+                outputs["Mechanical_Power_Motor"],
+                to_status_int(status_code),
+            )
+
             print(f"t={t:7.2f} s  "
                   f"U={inputs['Grid_Supply_In']:5.1f} V  "
                   f"m={inputs['Weight_In']:5.2f}  "
@@ -104,6 +171,7 @@ def main():
             client.disconnect()
         except Exception:
             pass
+        feed.close()
         save_csv(config.CSV_FILE, Conveyor_Belt_Unit.history)
         print("CSV saved to:", config.CSV_FILE)
 
