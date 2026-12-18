@@ -8,29 +8,43 @@ import bmesh
 import json
 import math
 import socket
+import time
 from mathutils import Quaternion
 
 
 # ---------------- Parameters (meters) ----------------
-LENGTH = 10.0            # overall belt length, end to end
+LENGTH = 12.0            # overall belt length, end to end
 WIDTH = 0.6              # belt width
 ROLLER_R = 0.15          # end roller radius
-BELT_T = 0.01            # belt thickness
+BELT_T = 0.015           # belt thickness
 TOP_HEIGHT = 0.9         # height of the belt's top surface above the floor
 RAIL_OFFSET = 0.03       # gap between belt edge and side rail
 LEG_SPACING = 2.5
 SEGMENTS = 32            # segments per half circle at the ends
 
-# Belt surface pattern
-CLEAT_SIZE = 0.1         # size of one pattern square (m)
-BELT_DARK = (0.03, 0.03, 0.03, 1)
-BELT_LIGHT = (0.12, 0.12, 0.12, 1)
+# Belt surface pattern (transverse cleat lines, scrolls with the belt)
+CLEAT_SIZE = 0.25        # distance between two cleats (m)
+CLEAT_FILL = 0.35        # fraction of each cell covered by the cleat (0..1)
+BELT_DARK = (0.015, 0.015, 0.017, 1)
+BELT_LIGHT = (0.30, 0.30, 0.32, 1)
+
+# Frame
+RAIL_T = 0.012                       # sheet thickness of the side rails
+RAIL_TOP = TOP_HEIGHT + 0.02         # side rail sits slightly above the belt
+RAIL_BOT = TOP_HEIGHT - 0.34         # ... and reaches below the return run
+RAIL_H = RAIL_TOP - RAIL_BOT
+RAIL_CZ = (RAIL_TOP + RAIL_BOT) / 2
+
+# Signal tower (status lamp)
+LAMP_POS = (-(LENGTH / 2 - 0.4), -0.7, 1.5)
 
 # Live link to main.py
 LINK_HOST = "127.0.0.1"
 LINK_PORT = 5005         # must match config.BLENDER_PORT
-POLL_INTERVAL = 0.02     # seconds between checks for new data
+POLL_INTERVAL = 0.016    # seconds between ticks (~60 Hz): read data + move the scene
 BELT_DIRECTION = 1.0     # +1: towards +X, -1: towards -X
+STALE_TIMEOUT = 1.0      # s without simulation-time progress -> belt stops
+SPEED_DEADBAND = 0.005   # |speed| below this counts as standing still (m/s)
 PRODUCT_SIZE = (0.3, 0.3, 0.2)
 PRODUCT_Z = TOP_HEIGHT + PRODUCT_SIZE[2] / 2
 START_X = -(LENGTH / 2 - 0.8) * BELT_DIRECTION
@@ -38,13 +52,15 @@ END_X = (LENGTH / 2 - 0.8) * BELT_DIRECTION
 STATUS_COLORS = {        # keys must match Conveyor_Belt.status_code()
     0: (0.0, 0.8, 0.0, 1),   # green
     1: (1.0, 0.6, 0.0, 1),   # orange
-    2: (1.0, 0.0, 0.0, 1),   # red
+    2: (0.0, 0.0, 1.0, 1),   # blue
 }
-DEFAULT_LAMP_COLOR = (0.3, 0.3, 0.3, 1)
+DEFAULT_LAMP_COLOR = (1.0, 0.0, 0.0, 1) #red -> error
+LAMP_GLOW = 3.0          # emission strength of the status lamp
 
 
 # ---------------- Clean up previous run ----------------
-for name in ("ConveyorBelt", "Frame", "Roller_L", "Roller_R", "Motor", "StatusLamp"):
+for name in ("ConveyorBelt", "Frame", "Roller_L", "Roller_R", "Motor",
+             "StatusLamp", "Floor", "FloorMarks", "SunLight"):
     obj = bpy.data.objects.get(name)
     if obj:
         bpy.data.objects.remove(obj, do_unlink=True)
@@ -60,14 +76,60 @@ def make_material(name, color, metallic=0.0, roughness=0.5):
     return mat
 
 
-steel_mat = make_material("Steel", (0.6, 0.62, 0.65, 1), 0.9, 0.35)
+steel_mat = make_material("Steel", (0.72, 0.74, 0.77, 1), 1.0, 0.28)
+paint_mat = make_material("FramePaint", (0.07, 0.09, 0.13, 1), 0.2, 0.5)
+concrete_mat = make_material("Concrete", (0.32, 0.32, 0.33, 1), 0.0, 0.85)
+yellow_mat = make_material("SafetyYellow", (0.9, 0.7, 0.0, 1), 0.0, 0.6)
 
 cx = LENGTH / 2 - ROLLER_R       # x position of roller centers (+/-)
 cz = TOP_HEIGHT - ROLLER_R       # z position of roller centers
 
+# rail geometry (y direction)
+rail_in = WIDTH / 2 + RAIL_OFFSET        # inner face of the rail web
+rail_mid = rail_in + RAIL_T / 2          # centre of the rail web
+rail_outer_y = rail_in + RAIL_T          # outer face of the rail web
 
-# ---------------- Belt material: cleat pattern driven by UVs ----------------
-def make_belt_material(cells_around, cells_across):
+
+# ---------------- Mesh helpers ----------------
+AXIS_ROT = {"X": (0, math.pi / 2, 0), "Y": (math.pi / 2, 0, 0), "Z": (0, 0, 0)}
+
+
+def add_box(parts, loc, size, mat):
+    """Box with the given full dimensions, centred on loc."""
+    bpy.ops.mesh.primitive_cube_add(size=1.0, location=loc)
+    o = bpy.context.active_object
+    o.scale = size
+    o.data.materials.append(mat)
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    parts.append(o)
+    return o
+
+
+def add_cyl(parts, loc, radius, length, mat, axis="Z"):
+    """Cylinder whose axis runs along X, Y or Z, centred on loc."""
+    bpy.ops.mesh.primitive_cylinder_add(
+        vertices=48, radius=radius, depth=length, location=loc,
+        rotation=AXIS_ROT[axis])
+    o = bpy.context.active_object
+    o.data.materials.append(mat)
+    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
+    parts.append(o)
+    return o
+
+
+def join(parts, name):
+    bpy.ops.object.select_all(action="DESELECT")
+    for part in parts:
+        part.select_set(True)
+    bpy.context.view_layer.objects.active = parts[0]
+    bpy.ops.object.join()
+    obj = bpy.context.active_object
+    obj.name = name
+    return obj
+
+
+# ---------------- Belt material: cleat lines driven by UVs ----------------
+def make_belt_material(cells_around):
     old = bpy.data.materials.get("BeltRubber")
     if old:
         bpy.data.materials.remove(old)
@@ -79,23 +141,38 @@ def make_belt_material(cells_around, cells_across):
 
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
-    bsdf.inputs["Roughness"].default_value = 0.8
+    bsdf.inputs["Roughness"].default_value = 0.85
     bsdf.inputs["Metallic"].default_value = 0.0
     links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
     coord = nt.nodes.new("ShaderNodeTexCoord")
     mapping = nt.nodes.new("ShaderNodeMapping")
     mapping.name = "BeltMapping"        # Python finds this node by name
-    mapping.inputs["Scale"].default_value = (cells_around, cells_across, 1.0)
+    mapping.inputs["Scale"].default_value = (cells_around, 1.0, 1.0)
 
-    checker = nt.nodes.new("ShaderNodeTexChecker")
-    checker.inputs["Color1"].default_value = BELT_DARK
-    checker.inputs["Color2"].default_value = BELT_LIGHT
-    checker.inputs["Scale"].default_value = 1.0
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    fract = nt.nodes.new("ShaderNodeMath")          # position inside one cell
+    fract.operation = "FRACT"
+    cleat = nt.nodes.new("ShaderNodeMath")          # 1 on the cleat line, else 0
+    cleat.operation = "GREATER_THAN"
+    cleat.inputs[1].default_value = 1.0 - CLEAT_FILL
+
+    mix = nt.nodes.new("ShaderNodeMixRGB")
+    mix.inputs["Color1"].default_value = BELT_DARK
+    mix.inputs["Color2"].default_value = BELT_LIGHT
+
+    bump = nt.nodes.new("ShaderNodeBump")           # raised cleats
+    bump.inputs["Strength"].default_value = 1.0
+    bump.inputs["Distance"].default_value = 0.01
 
     links.new(coord.outputs["UV"], mapping.inputs["Vector"])
-    links.new(mapping.outputs["Vector"], checker.inputs["Vector"])
-    links.new(checker.outputs["Color"], bsdf.inputs["Base Color"])
+    links.new(mapping.outputs["Vector"], sep.inputs["Vector"])
+    links.new(sep.outputs["X"], fract.inputs[0])
+    links.new(fract.outputs["Value"], cleat.inputs[0])
+    links.new(cleat.outputs["Value"], mix.inputs["Fac"])
+    links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
+    links.new(cleat.outputs["Value"], bump.inputs["Height"])
+    links.new(bump.outputs["Normal"], bsdf.inputs["Normal"])
     return mat
 
 
@@ -128,10 +205,8 @@ inner = profile(ROLLER_R - BELT_T)
 n = len(outer)
 
 arc, BELT_LENGTH = arc_lengths(outer)              # full loop length (m)
-BELT_CELLS = int(round(BELT_LENGTH / CLEAT_SIZE))
-if BELT_CELLS % 2:
-    BELT_CELLS += 1                                # even count -> seamless repeat
-belt_mat = make_belt_material(BELT_CELLS, round(WIDTH / CLEAT_SIZE))
+BELT_CELLS = int(round(BELT_LENGTH / CLEAT_SIZE))  # whole number -> seamless repeat
+belt_mat = make_belt_material(BELT_CELLS)
 
 bm = bmesh.new()
 uv_layer = bm.loops.layers.uv.new("UVMap")
@@ -180,8 +255,8 @@ for p in belt.data.polygons:
     p.use_smooth = True
 
 
-# ---------------- Rollers ----------------
-roller_len = WIDTH + 2 * RAIL_OFFSET + 0.04
+# ---------------- Rollers (drive roller + tail roller) ----------------
+roller_len = 2 * (rail_in + 0.006)       # ends sit inside the rail webs
 for name, x in (("Roller_L", -cx), ("Roller_R", cx)):
     bpy.ops.mesh.primitive_cylinder_add(
         vertices=48, radius=ROLLER_R - BELT_T, depth=roller_len,
@@ -192,113 +267,166 @@ for name, x in (("Roller_L", -cx), ("Roller_R", cx)):
     bpy.ops.object.shade_smooth()
 
 
-# ---------------- Frame (side rails + legs) ----------------
+# ---------------- Frame ----------------
+# C-channel side rails, slider bed, cross members, return idlers,
+# bearing blocks, legs with braces and foot plates, guide rails, signal tower.
 frame_parts = []
-rail_y = WIDTH / 2 + RAIL_OFFSET + 0.02
-rail_h = 0.12
-rail_z = cz - 0.02
+
+num_legs = int(round(LENGTH / LEG_SPACING)) + 1
+leg_xs = [-LENGTH / 2 + 0.3 + k * (LENGTH - 0.6) / (num_legs - 1)
+          for k in range(num_legs)]
+leg_y = rail_outer_y + 0.02              # legs sit under the rail's bottom flange
+flange_w = RAIL_T + 0.035
 
 for sy in (-1, 1):
-    bpy.ops.mesh.primitive_cube_add(location=(0, sy * rail_y, rail_z))
-    rail = bpy.context.active_object
-    rail.scale = (LENGTH / 2, 0.02, rail_h / 2)
-    frame_parts.append(rail)
+    # rail web + top and bottom flange (opening outwards)
+    add_box(frame_parts, (0, sy * rail_mid, RAIL_CZ), (LENGTH, RAIL_T, RAIL_H), steel_mat)
+    for fz in (RAIL_TOP - RAIL_T / 2, RAIL_BOT + RAIL_T / 2):
+        add_box(frame_parts, (0, sy * (rail_in + flange_w / 2), fz),
+                (LENGTH, flange_w, RAIL_T), steel_mat)
 
-leg_top = rail_z - rail_h / 2
-num_legs = int(round(LENGTH / LEG_SPACING)) + 1
-for k in range(num_legs):
-    x = -LENGTH / 2 + 0.3 + k * (LENGTH - 0.6) / (num_legs - 1)
+    # legs, foot plates
+    for x in leg_xs:
+        add_box(frame_parts, (x, sy * leg_y, RAIL_BOT / 2), (0.05, 0.05, RAIL_BOT), paint_mat)
+        add_box(frame_parts, (x, sy * leg_y, 0.006), (0.13, 0.13, 0.012), steel_mat)
+
+    # longitudinal brace between the legs
+    add_box(frame_parts, (0, sy * leg_y, 0.30),
+            (leg_xs[-1] - leg_xs[0], 0.03, 0.03), paint_mat)
+
+    # guide rail: posts on the rail + a rod along the belt
+    guide_z = TOP_HEIGHT + 0.12
+    post_h = guide_z - RAIL_TOP
+    for x in leg_xs:
+        add_cyl(frame_parts, (x, sy * rail_mid, RAIL_TOP + post_h / 2),
+                0.012, post_h, steel_mat, "Z")
+    add_cyl(frame_parts, (0, sy * rail_mid, guide_z), 0.01,
+            leg_xs[-1] - leg_xs[0] + 0.1, steel_mat, "X")
+
+# cross members: below the slider bed (inside the belt loop) and at floor level
+bed_z = TOP_HEIGHT - BELT_T - 0.006
+for x in leg_xs:
+    add_box(frame_parts, (x, 0, bed_z - 0.015), (0.05, 2 * rail_in, 0.02), paint_mat)
+    add_box(frame_parts, (x, 0, 0.30), (0.03, 2 * leg_y, 0.03), paint_mat)
+
+# slider bed under the carrying run
+add_box(frame_parts, (0, 0, bed_z), (2 * cx, WIDTH + 0.02, 0.01), paint_mat)
+
+# return idlers under the returning belt
+idler_xs = [(a + b) / 2 for a, b in zip(leg_xs[:-1], leg_xs[1:])]
+for x in idler_xs:
+    add_cyl(frame_parts, (x, 0, TOP_HEIGHT - 2 * ROLLER_R - 0.04),
+            0.04, 2 * (rail_in + 0.006), steel_mat, "Y")
+
+# axle stubs + bearing blocks on the outside of the rails
+# (the +Y side of the right roller is taken by the motor)
+for x in (-cx, cx):
     for sy in (-1, 1):
-        bpy.ops.mesh.primitive_cube_add(location=(x, sy * rail_y, leg_top / 2))
-        leg = bpy.context.active_object
-        leg.scale = (0.03, 0.03, leg_top / 2)
-        frame_parts.append(leg)
+        if x > 0 and sy > 0:
+            continue
+        y0, y1 = rail_in, rail_outer_y + 0.06
+        add_cyl(frame_parts, (x, sy * (y0 + y1) / 2, cz), 0.02, y1 - y0, steel_mat, "Y")
+        add_box(frame_parts, (x, sy * (rail_outer_y + 0.03), cz), (0.09, 0.05, 0.09), paint_mat)
 
-bpy.ops.object.select_all(action="DESELECT")
-for part in frame_parts:
-    part.select_set(True)
-bpy.context.view_layer.objects.active = frame_parts[0]
-bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
-bpy.ops.object.join()
-frame = bpy.context.active_object
-frame.name = "Frame"
-frame.data.materials.append(steel_mat)
+# signal tower: foot plate, pole, cap (the lamp itself is created further below)
+lamp_x, lamp_y, lamp_z = LAMP_POS
+add_box(frame_parts, (lamp_x, lamp_y, 0.006), (0.14, 0.14, 0.012), steel_mat)
+add_cyl(frame_parts, (lamp_x, lamp_y, (lamp_z - 0.07) / 2), 0.015, lamp_z - 0.07, paint_mat, "Z")
+add_cyl(frame_parts, (lamp_x, lamp_y, lamp_z + 0.08), 0.052, 0.02, paint_mat, "Z")
+
+frame = join(frame_parts, "Frame")
 
 
 # ---------------- Motor (drive unit on the right roller, +Y side) ----------------
 motor_mat = make_material("MotorPaint", (0.05, 0.25, 0.65, 1), 0.3, 0.45)
 motor_parts = []
-rail_outer_y = rail_y + 0.02          # outer face of the side rail
-
-
-def add_motor_part(kind, location, size, mat, rotate_y_axis=False):
-    """kind: 'cyl' (size = (radius, length)) or 'box' (size = (sx, sy, sz) full dimensions)."""
-    if kind == "cyl":
-        bpy.ops.mesh.primitive_cylinder_add(
-            vertices=48, radius=size[0], depth=size[1], location=location,
-            rotation=(math.pi / 2, 0, 0) if rotate_y_axis else (0, 0, 0))
-    else:
-        bpy.ops.mesh.primitive_cube_add(location=location)
-        bpy.context.active_object.scale = (size[0] / 2, size[1] / 2, size[2] / 2)
-    part = bpy.context.active_object
-    part.data.materials.append(mat)
-    bpy.ops.object.transform_apply(location=False, rotation=True, scale=True)
-    motor_parts.append(part)
-    return part
-
 
 # Shaft: runs from the roller through the rail into the gearbox
 shaft_start = WIDTH / 2
 shaft_end = rail_outer_y + 0.14
-add_motor_part("cyl", (cx, (shaft_start + shaft_end) / 2, cz),
-               (0.02, shaft_end - shaft_start), steel_mat, rotate_y_axis=True)
+add_cyl(motor_parts, (cx, (shaft_start + shaft_end) / 2, cz),
+        0.02, shaft_end - shaft_start, steel_mat, "Y")
 
 # Mounting flange on the rail
-add_motor_part("box", (cx, rail_outer_y + 0.01, cz), (0.20, 0.02, 0.20), steel_mat)
+add_box(motor_parts, (cx, rail_outer_y + 0.01, cz), (0.20, 0.02, 0.20), steel_mat)
 
 # Gearbox
 gb_depth = 0.12
 gb_center = rail_outer_y + 0.02 + gb_depth / 2
-add_motor_part("box", (cx, gb_center, cz), (0.16, gb_depth, 0.16), motor_mat)
+add_box(motor_parts, (cx, gb_center, cz), (0.16, gb_depth, 0.16), motor_mat)
 
-# Motor body
+# Motor body with cooling ribs
 m_len = 0.26
-m_center = rail_outer_y + 0.02 + gb_depth + m_len / 2
-add_motor_part("cyl", (cx, m_center, cz), (0.075, m_len), motor_mat, rotate_y_axis=True)
+m_start = rail_outer_y + 0.02 + gb_depth
+m_center = m_start + m_len / 2
+add_cyl(motor_parts, (cx, m_center, cz), 0.075, m_len, motor_mat, "Y")
+for k in range(7):
+    add_cyl(motor_parts, (cx, m_start + (k + 0.5) * m_len / 7, cz),
+            0.083, 0.012, motor_mat, "Y")
 
 # Cooling fan cover at the back
 fan_len = 0.05
-fan_center = rail_outer_y + 0.02 + gb_depth + m_len + fan_len / 2
-add_motor_part("cyl", (cx, fan_center, cz), (0.065, fan_len), steel_mat, rotate_y_axis=True)
+fan_center = m_start + m_len + fan_len / 2
+add_cyl(motor_parts, (cx, fan_center, cz), 0.065, fan_len, steel_mat, "Y")
 
 # Terminal box on top of the motor
-add_motor_part("box", (cx, m_center, cz + 0.075 + 0.025), (0.08, 0.08, 0.05), motor_mat)
+add_box(motor_parts, (cx, m_center, cz + 0.075 + 0.025), (0.08, 0.08, 0.05), motor_mat)
 
 # Support foot under the motor, down to the floor
 foot_top = cz - 0.075
-add_motor_part("box", (cx, m_center, foot_top / 2), (0.05, 0.05, foot_top), steel_mat)
+add_box(motor_parts, (cx, m_center, foot_top / 2), (0.05, 0.05, foot_top), steel_mat)
+add_box(motor_parts, (cx, m_center, 0.006), (0.14, 0.14, 0.012), steel_mat)
 
-bpy.ops.object.select_all(action="DESELECT")
-for part in motor_parts:
-    part.select_set(True)
-bpy.context.view_layer.objects.active = motor_parts[0]
-bpy.ops.object.join()
-motor = bpy.context.active_object
-motor.name = "Motor"
+motor = join(motor_parts, "Motor")
 for p in motor.data.polygons:
     p.use_smooth = False
+
+
+# ---------------- Floor, floor markings, light ----------------
+bpy.ops.mesh.primitive_plane_add(size=1.0, location=(0, 0, 0))
+floor = bpy.context.active_object
+floor.name = "Floor"
+floor.scale = (24, 14, 1)
+bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+floor.data.materials.append(concrete_mat)
+
+mark_parts = []
+for sy in (-1, 1):
+    add_box(mark_parts, (0, sy * 1.3, 0.002), (LENGTH + 2, 0.08, 0.004), yellow_mat)
+join(mark_parts, "FloorMarks")
+
+sun_data = bpy.data.lights.get("SunLight") or bpy.data.lights.new("SunLight", "SUN")
+sun_data.energy = 3.0
+sun = bpy.data.objects.new("SunLight", sun_data)
+sun.rotation_euler = (math.radians(50), 0, math.radians(35))
+bpy.context.collection.objects.link(sun)
+
+world = bpy.context.scene.world or bpy.data.worlds.new("World")
+bpy.context.scene.world = world
+world.use_nodes = True
+bg = world.node_tree.nodes.get("Background")
+if bg:
+    bg.inputs["Color"].default_value = (0.55, 0.58, 0.62, 1)
+    bg.inputs["Strength"].default_value = 0.8
+
+# show the materials in the 3D viewport
+screen = getattr(bpy.context, "screen", None)
+if screen:
+    for area in screen.areas:
+        if area.type == "VIEW_3D":
+            area.spaces.active.shading.type = "MATERIAL"
 
 
 # =====================================================================
 #  Live link: receives simulation data from main.py (TCP, JSON lines)
 # =====================================================================
 
-# ---------------- Status lamp (sphere above the belt) ----------------
+# ---------------- Status lamp (on top of the signal tower) ----------------
 lamp_mat = make_material("StatusLampMat", DEFAULT_LAMP_COLOR, 0.0, 0.3)
-bpy.ops.mesh.primitive_uv_sphere_add(radius=0.08, location=(-cx, 0, TOP_HEIGHT + 0.5))
-lamp = bpy.context.active_object
+lamp_parts = []
+add_cyl(lamp_parts, LAMP_POS, 0.05, 0.14, lamp_mat, "Z")
+lamp = lamp_parts[0]
 lamp.name = "StatusLamp"
-lamp.data.materials.append(lamp_mat)
 
 
 class FactoryLink:
@@ -307,13 +435,15 @@ class FactoryLink:
         self.server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         self.server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         self.server.bind((LINK_HOST, LINK_PORT))
-        self.server.listen(1)
+        self.server.listen(5)
         self.server.setblocking(False)
         self.client = None
         self.buffer = b""
 
         # Simulation state
         self.sim_time = None
+        self.last_tick = None            # wall-clock time of the previous timer tick
+        self.last_msg = None             # wall-clock time of the last state message
         self.speed = 0.0
         self.belt_travel = 0.0           # metres the belt surface has moved (signed)
         self.products = []
@@ -337,14 +467,54 @@ class FactoryLink:
         self.product_mesh = self._make_product_mesh()
 
     # ---------- helpers ----------
+    def _make_cardboard_material(self):
+        """Brown cardboard with a strip of packing tape around the middle."""
+        old = bpy.data.materials.get("Cardboard")
+        if old:
+            bpy.data.materials.remove(old)
+        mat = bpy.data.materials.new("Cardboard")
+        mat.use_nodes = True
+        nt = mat.node_tree
+        nt.nodes.clear()
+        links = nt.links
+
+        out = nt.nodes.new("ShaderNodeOutputMaterial")
+        bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+        bsdf.inputs["Roughness"].default_value = 0.7
+        links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+        coord = nt.nodes.new("ShaderNodeTexCoord")
+        sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+        sub = nt.nodes.new("ShaderNodeMath")
+        sub.operation = "SUBTRACT"
+        sub.inputs[1].default_value = 0.5
+        absval = nt.nodes.new("ShaderNodeMath")
+        absval.operation = "ABSOLUTE"
+        tape = nt.nodes.new("ShaderNodeMath")
+        tape.operation = "LESS_THAN"
+        tape.inputs[1].default_value = 0.07
+        mix = nt.nodes.new("ShaderNodeMixRGB")
+        mix.inputs["Color1"].default_value = (0.60, 0.42, 0.22, 1)   # cardboard
+        mix.inputs["Color2"].default_value = (0.76, 0.64, 0.40, 1)   # tape
+
+        links.new(coord.outputs["Generated"], sep.inputs["Vector"])
+        links.new(sep.outputs["Y"], sub.inputs[0])
+        links.new(sub.outputs["Value"], absval.inputs[0])
+        links.new(absval.outputs["Value"], tape.inputs[0])
+        links.new(tape.outputs["Value"], mix.inputs["Fac"])
+        links.new(mix.outputs["Color"], bsdf.inputs["Base Color"])
+        return mat
+
     def _make_product_mesh(self):
-        verts = [(x, y, z) for x in (-0.5, 0.5) for y in (-0.5, 0.5) for z in (-0.5, 0.5)]
-        faces = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1),
-                 (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+        """Unit cube with slightly rounded edges (scaled per product)."""
+        bm = bmesh.new()
+        bmesh.ops.create_cube(bm, size=1.0)
+        bmesh.ops.bevel(bm, geom=list(bm.edges), offset=0.03, segments=2,
+                        affect='EDGES')
         mesh = bpy.data.meshes.new("ProductMesh")
-        mesh.from_pydata(verts, [], faces)
-        mesh.update()
-        mesh.materials.append(make_material("Cardboard", (0.6, 0.42, 0.22, 1), 0.0, 0.7))
+        bm.to_mesh(mesh)
+        bm.free()
+        mesh.materials.append(self._make_cardboard_material())
         return mesh
 
     def spawn_product(self):
@@ -363,6 +533,8 @@ class FactoryLink:
             if name in bsdf.inputs:
                 bsdf.inputs[name].default_value = color
                 break
+        if "Emission Strength" in bsdf.inputs:
+            bsdf.inputs["Emission Strength"].default_value = LAMP_GLOW
 
     def advance(self, dt):
         """Move belt surface, rollers and products by the distance covered in dt."""
@@ -370,7 +542,7 @@ class FactoryLink:
         self.belt_travel += step
 
         # 1) Belt surface: scroll the cleat pattern along the loop
-        shift = (BELT_CELLS * self.belt_travel / BELT_LENGTH) % 2.0
+        shift = (BELT_CELLS * self.belt_travel / BELT_LENGTH) % 1.0
         self.belt_mapping.inputs["Location"].default_value[0] = shift
 
         # 2) Rollers: same surface speed as the belt (spin about world Y)
@@ -389,11 +561,12 @@ class FactoryLink:
     # ---------- message handling ----------
     def handle(self, msg):
         if msg.get("type") == "state":
+            # Only store the latest values. Movement is integrated on every timer
+            # tick in poll() with wall-clock time, so it stays smooth however
+            # irregularly the messages arrive.
             t = msg["t"]
-            if self.sim_time is not None:
-                dt = t - self.sim_time
-                if 0.0 < dt < 5.0:                # ignore restarts / big jumps
-                    self.advance(dt)
+            if t != self.sim_time:        # sim time moved (or restarted) -> sim is alive
+                self.last_msg = time.perf_counter()
             self.sim_time = t
             self.speed = msg["speed"]
             self.set_lamp(msg["status"])
@@ -408,6 +581,7 @@ class FactoryLink:
                 pass
             self.client = None
             self.buffer = b""
+            self.speed = 0.0              # simulation gone -> belt stops
 
     def _read(self):
         try:
@@ -437,17 +611,28 @@ class FactoryLink:
 
     # ---------- timer callback ----------
     def poll(self):
-        if self.client is None:
-            try:
-                conn, _ = self.server.accept()
-                conn.setblocking(False)
-                self.client = conn
-                self.buffer = b""
-                print("Simulation connected to Blender.")
-            except BlockingIOError:
-                pass
-        else:
+        try:
+            conn, _ = self.server.accept()
+            self._drop_client()           # a new connection replaces a stale one
+            conn.setblocking(False)
+            conn.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            self.client = conn
+            self.buffer = b""
+            self.sim_time = None
+            self.last_msg = None
+            print("Simulation connected to Blender.")
+        except BlockingIOError:
+            pass
+        if self.client is not None:
             self._read()
+
+        # Move belt, rollers and products by speed * elapsed wall-clock time
+        now = time.perf_counter()
+        fresh = self.last_msg is not None and now - self.last_msg < STALE_TIMEOUT
+        if (self.last_tick is not None and fresh
+                and abs(self.speed) > SPEED_DEADBAND):
+            self.advance(min(now - self.last_tick, 0.25))
+        self.last_tick = now
         self._redraw()
         return POLL_INTERVAL              # call again after this many seconds
 

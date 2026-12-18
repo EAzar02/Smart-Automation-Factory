@@ -10,9 +10,9 @@ from Conveyor.results import LivePlot, save_csv
 from blender_link import BlenderLink
 
 
-# Send state to Blender at most every 2 ms of simulation time (500 Hz).
+# Send state to Blender at most every 20 ms of simulation time (50 Hz).
 # Button events are always sent immediately.
-BLENDER_SEND_INTERVAL = 0.002
+BLENDER_SEND_INTERVAL = 0.02
 
 
 # ---------- Blender feed ----------
@@ -118,8 +118,10 @@ def main():
         time_node = nodes.get("time")
 
         def place_product_and_notify():
-            Conveyor_Belt_Unit.place_product()
-            feed.event("product_placed")
+            # Only tell Blender about products the model actually accepted
+            accepted, weight = Conveyor_Belt_Unit.place_product()
+            if accepted:
+                feed.event("product_placed")
 
         plot = LivePlot()
         plot.add_weight_button(place_product_and_notify)
