@@ -61,7 +61,9 @@ class LivePlot:
 
         self.button.on_clicked(on_click)
 
-    def show_status(self, code, text):
+    def show_status(self, code, text, busy=False):
+        """busy: a product was placed and has not left the belt yet, even if the
+        sensor currently reports status 0."""
         color = self.STATUS_COLORS.get(code, "orange")
         self.status_text.set_text(f"Status: {text}")
         self.status_text.get_bbox_patch().set_facecolor(color)
@@ -69,10 +71,14 @@ class LivePlot:
 
         # enable / disable the button visually depending on the status
         if self.button is not None:
-            free = (code == 0)
-            self.button.label.set_text(
-                f"Produkt auflegen (zuletzt {self._last_weight:.2f})" if free
-                else f"Band belegt (Status {code})")
+            free = (code == 0) and not busy
+            if free:
+                label = f"Produkt auflegen (zuletzt {self._last_weight:.2f})"
+            elif code == 0:
+                label = "Band belegt (Produkt unterwegs)"
+            else:
+                label = f"Band belegt (Status {code})"
+            self.button.label.set_text(label)
             face = "lightgreen" if free else "lightgray"
             self.button.color = face
             self.button.hovercolor = face

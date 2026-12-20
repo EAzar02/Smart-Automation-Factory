@@ -37,6 +37,13 @@ class BlenderFeed:
     def event(self, name):
         self._call(self.link.send_event, name)
 
+    def belt_report(self):
+        """(products on the belt, products existing in Blender), or None if unknown."""
+        try:
+            return self.link.belt_report()
+        except Exception:
+            return None
+
     def close(self):
         try:
             self.link.close()
@@ -122,6 +129,7 @@ def main():
             accepted, weight = Conveyor_Belt_Unit.place_product()
             if accepted:
                 feed.event("product_placed")
+            return accepted, weight       # the plot button expects (accepted, weight)
 
         plot = LivePlot()
         plot.add_weight_button(place_product_and_notify)
@@ -135,6 +143,7 @@ def main():
                     t = time_node.read_value()
                 else:
                     t = time.perf_counter() - start
+                Conveyor_Belt_Unit.update_from_blender(feed.belt_report())
                 inputs, outputs = Conveyor_Belt_Unit.step(t)
             except Exception as exc:
                 print(f"Fehler bei Simulationszeit {t}:")
@@ -163,7 +172,8 @@ def main():
                   f"Status={status_code} ({status_text})  "
                   f"Total={total}")
 
-            plot.show_status(status_code, status_text)
+            plot.show_status(status_code, status_text,
+                             busy=Conveyor_Belt_Unit.is_busy())
             plot.show_counter(total)
             plot.update(Conveyor_Belt_Unit.history)
             plot.pause(config.DT)

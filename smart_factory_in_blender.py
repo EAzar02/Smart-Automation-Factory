@@ -44,17 +44,19 @@ LINK_PORT = 5005         # must match config.BLENDER_PORT
 POLL_INTERVAL = 0.016    # seconds between ticks (~60 Hz): read data + move the scene
 BELT_DIRECTION = 1.0     # +1: towards +X, -1: towards -X
 STALE_TIMEOUT = 1.0      # s without simulation-time progress -> belt stops
+BELT_REPORT_INTERVAL = 0.5   # s between 'products on belt' reports to main.py (besides changes)
 SPEED_DEADBAND = 0.005   # |speed| below this counts as standing still (m/s)
 PRODUCT_SIZE = (0.3, 0.3, 0.2)
 PRODUCT_Z = TOP_HEIGHT + PRODUCT_SIZE[2] / 2
+PICKUP_LIFT = 0.05       # lifted higher than this (m) -> no longer 'on the belt'
 START_X = -(LENGTH / 2 - 0.8) * BELT_DIRECTION
 END_X = (LENGTH / 2 - 0.8) * BELT_DIRECTION
 STATUS_COLORS = {        # keys must match Conveyor_Belt.status_code()
     0: (0.0, 0.8, 0.0, 1),   # green
     1: (1.0, 0.6, 0.0, 1),   # orange
-    2: (0.0, 0.0, 1.0, 1),   # blue
+    2: (0, 0.0, 1.0, 1),     # blue
 }
-DEFAULT_LAMP_COLOR = (1.0, 0.0, 0.0, 1) #red -> error
+DEFAULT_LAMP_COLOR = (1.0, 0.0, 0.0, 1) # red -> error
 LAMP_GLOW = 3.0          # emission strength of the status lamp
 
 
@@ -444,6 +446,8 @@ class FactoryLink:
         self.sim_time = None
         self.last_tick = None            # wall-clock time of the previous timer tick
         self.last_msg = None             # wall-clock time of the last state message
+        self._count_sent = None          # last product count reported to main.py
+        self._count_time = 0.0
         self.speed = 0.0
         self.belt_travel = 0.0           # metres the belt surface has moved (signed)
         self.products = []
@@ -536,6 +540,35 @@ class FactoryLink:
         if "Emission Strength" in bsdf.inputs:
             bsdf.inputs["Emission Strength"].default_value = LAMP_GLOW
 
+    def _alive(self, obj):
+        """False if the object was deleted in Blender."""
+        try:
+            return obj.name in bpy.data.objects
+        except ReferenceError:
+            return False
+
+    def _on_belt(self, obj):
+        """A product counts as on the belt while it lies on the belt surface and is
+        not held by something else (parent / constraint, e.g. a robot gripper)."""
+        if obj.parent is not None or len(obj.constraints) > 0:
+            return False
+        x, y, z = obj.location
+        return (abs(x) <= LENGTH / 2
+                and abs(y) <= WIDTH / 2 + 0.05
+                and abs(z - PRODUCT_Z) <= PICKUP_LIFT)
+
+    def _prune_products(self):
+        """Forget products that were deleted in Blender. Products that are only lifted
+        off the belt (robot arm, manual move, ...) stay tracked, so they can come
+        back and be weighed again."""
+        self.products = [o for o in self.products if self._alive(o)]
+
+    def remove_oldest_product(self):
+        """Removes the product that has been on the belt longest (event from main.py)."""
+        if self.products:
+            obj = self.products.pop(0)
+            bpy.data.objects.remove(obj, do_unlink=True)
+
     def advance(self, dt):
         """Move belt surface, rollers and products by the distance covered in dt."""
         step = self.speed * BELT_DIRECTION * dt       # metres the belt moved
@@ -553,6 +586,8 @@ class FactoryLink:
 
         # 3) Products ride on the belt
         for obj in list(self.products):
+            if not self._on_belt(obj):        # lifted off / held by something else
+                continue
             obj.location.x += step
             if (obj.location.x - END_X) * BELT_DIRECTION >= 0:    # reached the end
                 bpy.data.objects.remove(obj, do_unlink=True)
@@ -572,6 +607,8 @@ class FactoryLink:
             self.set_lamp(msg["status"])
         elif msg.get("type") == "event" and msg.get("name") == "product_placed":
             self.spawn_product()
+        elif msg.get("type") == "event" and msg.get("name") == "product_removed":
+            self.remove_oldest_product()
 
     def _drop_client(self):
         if self.client is not None:
@@ -609,6 +646,25 @@ class FactoryLink:
             for area in window.screen.areas:
                 area.tag_redraw()
 
+    def _report_belt(self, now):
+        """Tell main.py how many products are on the belt (on change + heartbeat)."""
+        if self.client is None:
+            return
+        on_belt = sum(1 for o in self.products if self._on_belt(o))
+        count = (on_belt, len(self.products))      # (on the belt, still existing)
+        if count == self._count_sent and now - self._count_time < BELT_REPORT_INTERVAL:
+            return
+        data = (json.dumps({"type": "belt", "products": count[0], "tracked": count[1]}) + "\n").encode("utf-8")
+        try:
+            self.client.send(data)
+        except BlockingIOError:
+            return                        # socket buffer full -> try again next tick
+        except OSError:
+            self._drop_client()
+            return
+        self._count_sent = count
+        self._count_time = now
+
     # ---------- timer callback ----------
     def poll(self):
         try:
@@ -620,11 +676,15 @@ class FactoryLink:
             self.buffer = b""
             self.sim_time = None
             self.last_msg = None
+            self._count_sent = None       # report the product count right away
             print("Simulation connected to Blender.")
         except BlockingIOError:
             pass
         if self.client is not None:
             self._read()
+
+        # Forget products that were picked up / deleted / moved off the belt
+        self._prune_products()
 
         # Move belt, rollers and products by speed * elapsed wall-clock time
         now = time.perf_counter()
@@ -633,6 +693,7 @@ class FactoryLink:
                 and abs(self.speed) > SPEED_DEADBAND):
             self.advance(min(now - self.last_tick, 0.25))
         self.last_tick = now
+        self._report_belt(now)
         self._redraw()
         return POLL_INTERVAL              # call again after this many seconds
 
