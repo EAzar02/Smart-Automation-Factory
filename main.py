@@ -5,9 +5,9 @@ from asyncua.sync import Client
 from asyncua import ua
 
 import config
-from Conveyor.Conveyor_Belt import Conveyor_Belt
-from Conveyor.results import LivePlot, save_csv
-from blender_link import BlenderLink
+from SmartAutomation.Conveyor_Belt import Conveyor_Belt
+from SmartAutomation.results import LivePlot, save_csv
+from SmartAutomation.blender_link import BlenderLink
 
 
 # Send state to Blender at most every 20 ms of simulation time (50 Hz).

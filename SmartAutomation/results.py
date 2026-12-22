@@ -2,7 +2,7 @@ import csv
 import matplotlib.pyplot as plt
 from matplotlib.widgets import Button
 
-from Conveyor.Conveyor_Belt import Conveyor_Belt
+from SmartAutomation.Conveyor_Belt import Conveyor_Belt
 
 
 class LivePlot:
